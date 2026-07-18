@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+demo/lorerna_output/
+lorerna_interpretation/
+*.egg-info/
+.venv/

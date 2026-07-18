@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate synthetic LoReRNA output
+        run: python demo/make_demo.py --out /tmp/lorerna_output
+
+      - name: Run interpreter on synthetic output
+        run: python lorerna_interpret.py --results_dir /tmp/lorerna_output --output /tmp/interp --force
+
+      - name: Assert expected artifacts were produced
+        run: |
+          test -f /tmp/interp/report.md
+          test -f /tmp/interp/result.json
+          test -f /tmp/interp/tables/analysis_summary.csv
+          test -f /tmp/interp/reproducibility/checksums.sha256
+          python - <<'PY'
+          import json
+          d = json.load(open("/tmp/interp/result.json"))
+          assert d["schema"] == "lorerna-interpret/1.0", d.get("schema")
+          assert d["verdict"] in ("PASS", "WARN", "FAIL"), d["verdict"]
+          assert "DTE" in d["analyses"], list(d["analyses"])
+          print("smoke test OK — verdict:", d["verdict"])
+          PY
