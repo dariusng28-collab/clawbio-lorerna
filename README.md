@@ -24,7 +24,7 @@ LoReRNA pipeline repo: `<add-your-lorerna-repo-url>`.
 ## Install
 
 ```bash
-git clone <this-repo-url> clawbio-lorerna
+git clone https://github.com/dariusng28-collab/clawbio-lorerna.git
 cd clawbio-lorerna
 pip install -r requirements.txt          # or: uv pip install -r requirements.txt
 ```
