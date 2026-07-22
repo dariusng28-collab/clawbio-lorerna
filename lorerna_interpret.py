@@ -253,14 +253,22 @@ def _pvalue_health(pvals):
                 "hump near p=1 (conservative / mis-specified design or batch confound)")
     if first < THRESHOLDS["pval_first_bin_low"]:
         return ("WARN", first, last,
-                "flat/uniform histogram — little differential signal (possibly underpowered)")
-    return ("PASS", first, last, "anti-conservative — enriched near 0 as expected")
+                "depleted near 0 — fewer small p-values than the uniform expectation (~0.05); "
+                "the test is likely conservative, or the comparison is underpowered")
+    return ("PASS", first, last,
+            "anti-conservative or uniform — not depleted near 0, as expected for a healthy test")
 
 
 def parse_swish_analysis(root, analysis, alpha):
-    """06_swish/results/<A>_full_results.csv → result summary + top hits."""
+    """06_swish/results/<A>_{full,all}_results.csv → result summary + top hits.
+
+    Accepts both `_full_results.csv` (current swish_analysis.R output) and the
+    legacy `_all_results.csv` name as the all-features table. `_full_results` is
+    preferred; the actual filename read is surfaced in the report's provenance.
+    """
     rdir = os.path.join(root, "06_swish", "results")
-    full = _first(os.path.join(rdir, f"{analysis}_full_results.csv"))
+    full = _first(os.path.join(rdir, f"{analysis}_full_results.csv"),
+                  os.path.join(rdir, f"{analysis}_all_results.csv"))
     if not full:
         return None
     df = _read_csv(full)
@@ -354,12 +362,29 @@ def build_qc_summary(samtools, isoquant, miser):
     return pd.DataFrame(rows)
 
 
-def collect_flags(qc_df, swish, tx2gene_n, tx_quantified):
-    """Produce a flat list of interpretation flags (level, area, message)."""
+def collect_flags(qc_df, swish, qc_present):
+    """Produce a flat list of interpretation flags (level, area, message).
+
+    `qc_present` is a dict {family: bool} recording which QC input families were
+    actually found on disk. Absence of QC data is NOT the same as passing QC, so
+    a run with no QC files is flagged WARN, never silently PASS.
+    """
     flags = []
 
     def add(level, area, msg):
         flags.append({"level": level, "area": area, "message": msg})
+
+    present = [k for k, v in qc_present.items() if v]
+    missing = [k for k, v in qc_present.items() if not v]
+    if not present:
+        add("WARN", "qc",
+            "No QC files found (samtools flagstat, IsoQuant QC, MisER metrics) — sample "
+            "quality could NOT be assessed. This verdict reflects the statistical checks "
+            "only, not alignment/assignment QC.")
+    elif missing:
+        add("INFO", "qc",
+            f"Partial QC coverage: {', '.join(missing)} file(s) absent — those per-sample "
+            "checks were skipped for the affected samples.")
 
     if qc_df is not None and len(qc_df):
         bad_map = qc_df[qc_df["map_status"] == "FAIL"]["sample"].tolist()
@@ -403,9 +428,10 @@ def collect_flags(qc_df, swish, tx2gene_n, tx_quantified):
                 f"(InfRV={s['infrv_median_sig']:.2f}); {s['infrv_flagged_hits']} hits exceed "
                 f"InfRV>{THRESHOLDS['infrv_hit_warn']} and rest on uncertain quantification.")
 
-    if not flags:
+    if not any(f["level"] in ("FAIL", "WARN") for f in flags):
+        scope = "QC data present and no" if present else "No"
         flags.append({"level": "PASS", "area": "overall",
-                      "message": "No QC or statistical red flags detected by automated screening."})
+                      "message": f"{scope} QC or statistical red flags detected by automated screening."})
     return flags
 
 
@@ -497,8 +523,9 @@ def write_report(out, meta, qc_df, swish, flags, log_summary):
     # --- Flags ---
     w("## QC & statistical flags\n")
     if flags:
-        icon = {"FAIL": "🔴", "WARN": "🟠", "PASS": "🟢"}
-        for f in sorted(flags, key=lambda x: {"FAIL": 0, "WARN": 1, "PASS": 2}[x["level"]]):
+        icon = {"FAIL": "🔴", "WARN": "🟠", "INFO": "🔵", "PASS": "🟢"}
+        order = {"FAIL": 0, "WARN": 1, "INFO": 2, "PASS": 3}
+        for f in sorted(flags, key=lambda x: order.get(x["level"], 4)):
             w(f"- {icon.get(f['level'], '•')} **{f['level']}** [{f['area']}] {f['message']}")
         w("")
 
@@ -674,8 +701,8 @@ def main():
     log_summary = parse_swish_log_summary(root)
 
     qc_df = build_qc_summary(samtools, isoquant, miser)
-    tx_quantified = swish.get("DTE", {}).get("n_tested") if swish.get("DTE") else None
-    flags = collect_flags(qc_df, swish, tx2gene_n, tx_quantified)
+    qc_present = {"samtools": bool(samtools), "isoquant": bool(isoquant), "miser": bool(miser)}
+    flags = collect_flags(qc_df, swish, qc_present)
 
     # --- tables ---
     tdir = os.path.join(out, "tables")
@@ -712,6 +739,9 @@ def main():
         "condition_a": cond_a, "condition_b": cond_b, "alpha": args.alpha,
         "verdict": ("FAIL" if any(f["level"] == "FAIL" for f in flags)
                     else "WARN" if any(f["level"] == "WARN" for f in flags) else "PASS"),
+        "qc_assessed": any(qc_present.values()),
+        "qc_families_present": [k for k, v in qc_present.items() if v],
+        "qc_families_missing": [k for k, v in qc_present.items() if not v],
         "flags": flags,
         "qc_per_sample": qc_df.to_dict(orient="records") if len(qc_df) else [],
         "analyses": {a: {k: v for k, v in swish[a].items() if k != "top_hits"}

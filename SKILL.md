@@ -3,7 +3,7 @@ name: lorerna-interpret
 description: Decode and QC-interpret the output directory of the LoReRNA long-read RNA-seq pipeline (MisER → IsoQuant → oarfish → swish). Reads the files LoReRNA already wrote and emits a QC verdict, DTE/DTU/DGE summary, top hits, and a reproducibility bundle. Does not re-run analysis.
 license: MIT
 metadata:
-  version: 1.0.0
+  version: 1.0.1
   tags:
   - long-read
   - direct-rna-seq
@@ -166,14 +166,16 @@ with a plain-language note so a downstream agent can override with judgement.
 | IsoQuant unique-assignment fraction (`unique + unique_minor_difference`) | `07_multiqc/isoquant_qc/*_isoquant_qc.tsv` | < 30% | < 15% | Long-read dRNA usually lands 40–70% unique; low = ambiguous mapping, noisier counts. |
 | IsoQuant unassigned fraction | same | > 40% | — | Many reads not attributable to any isoform. |
 | MisER realn pass rate | `01_miser_qc/*/*.rescue_metrics.tsv` | < 50% | — | Most micro-exon rescue candidates rejected — usually benign; note only if rescue was a goal. |
-| DTE p-value histogram | `DTE_full_results.csv` `pvalue` | flat/uniform | hump near p=1 | Healthy test is anti-conservative (enriched near 0). A right-skew/U-shape signals a confounded or mis-specified design (e.g. batch not modelled). |
+| DTE p-value histogram | `DTE_full_results.csv` `pvalue` | depleted near 0 (first-bin frac < 0.04) | hump near p=1 | Healthy test is anti-conservative or ~uniform (first-bin frac ≥ ~0.05). Depletion near 0 = conservative/underpowered (WARN); a hump near p=1 signals a confounded or mis-specified design, e.g. batch not modelled (FAIL). |
 | DTE median InfRV of hits | `DTE_full_results.csv` `meanInfRV` | > 1.0 | — | High uncertainty inflates apparent hits; per-hit InfRV > 3.0 flagged individually. |
 
 **p-value histogram is the single most informative statistical QC.** Shape guide to relay:
-anti-conservative (big spike at 0, ~flat elsewhere) = good; perfectly uniform = little signal
-/ underpowered; **hump near 1 or U-shaped = design problem or mis-calibration — do not trust the
-significance list without investigating** (most often an unmodelled batch/pair covariate; note
-LoReRNA auto-detects `pair`/`batch` columns in the samplesheet).
+anti-conservative (big spike at 0, ~flat elsewhere) = good, and a ~uniform histogram is also
+PASS (no effect / underpowered, but not mis-calibrated); **depletion near 0** (fewer small
+p-values than uniform) = conservative test = WARN; **hump near 1 or U-shaped = design problem
+or mis-calibration — do not trust the significance list without investigating** (most often an
+unmodelled batch/pair covariate; note LoReRNA auto-detects `pair`/`batch` columns in the
+samplesheet).
 
 ## Input Contract
 
@@ -208,9 +210,14 @@ lorerna_interpretation/
     └── checksums.sha256            SHA-256 of every emitted file
 ```
 
-`result.json` top level: `verdict` (PASS/WARN/FAIL), `flags[]` (level·area·message),
+`result.json` top level: `verdict` (PASS/WARN/FAIL), `flags[]` (level·area·message,
+where level ∈ FAIL/WARN/INFO/PASS), `qc_assessed` (bool) with `qc_families_present/missing`,
 `qc_per_sample[]`, `analyses{DTE,DTU,DGE}` (counts + pvalue-health + InfRV),
 `condition_a/b`, `alpha`, and `pipeline_reported_summary` (cross-check from swish log).
+
+**QC-absence is not a pass.** If no QC files (samtools/IsoQuant/MisER) are found, the
+verdict is **WARN** with `qc_assessed: false` and an explicit flag — never a silent PASS.
+A PASS is only issued when QC data was actually present and clean.
 
 ## Usage
 
